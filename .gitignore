@@ -1,0 +1,27 @@
+# Data and generated files
+data/
+*.log
+*.tmp
+*.COMPLETED
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Checkpoints and runtime files
+checkpoints/
+checkpoint/
+*.checkpoint
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

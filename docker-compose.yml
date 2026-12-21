@@ -1,0 +1,150 @@
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: kafka
+    profiles: ["ingestion", "batch", "streaming"]
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    profiles: ["ingestion", "batch", "streaming"]
+    depends_on: [kafka]
+    ports:
+      - "8081:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  producer:
+    build:
+      context: ./producer
+      dockerfile: Dockerfile
+    container_name: bsky-producer
+    profiles: ["ingestion"]
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+
+  flume:
+    build:
+      context: ./flume
+      dockerfile: Dockerfile
+    container_name: flume1
+    profiles: ["ingestion"]
+    depends_on:
+      - kafka
+    volumes:
+      - ./data/logs:/app/data/logs
+      - ./flume/conf:/opt/flume/conf
+      - flume-data:/var/lib/flume
+    command: >
+      /opt/flume/bin/flume-ng agent
+      --conf /opt/flume/conf
+      --conf-file /opt/flume/conf/flume1.conf
+      --name a1
+      -Dflume.root.logger=INFO,console
+  flume2:
+    build:
+      context: ./flume
+      dockerfile: Dockerfile
+    container_name: flume2
+    environment:
+      FLUME_JAVA_OPTS: "-Xms512m -Xmx2g"
+    profiles: ["ingestion"]
+    depends_on:
+      - kafka
+    volumes:
+      - ./flume/conf:/opt/flume/conf
+      - flume2-data:/var/lib/flume
+      - ./flume/hadoop-conf/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+    networks:
+      - default
+      - hdfs-net
+    command: >
+      /opt/flume/bin/flume-ng agent
+      --conf /opt/flume/conf
+      --conf-file /opt/flume/conf/flume2.conf
+      --name a2
+      -Dflume.root.logger=INFO,console
+
+
+  influxdb:
+    image: influxdb:2.7
+    container_name: influxdb
+    profiles: ["streaming"]
+    ports:
+      - "8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUX_USERNAME}
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_PASSWORD}
+      DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG}
+      DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN}
+      DOCKER_INFLUXDB_INIT_RETENTION: ${INFLUX_RETENTION}
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: grafana
+    profiles: ["streaming"]
+    depends_on: [influxdb]
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+  spark:
+    image: apache/spark:3.5.5-python3
+    container_name: skypulse-spark
+    profiles: ["streaming"]
+    depends_on:
+      - kafka
+      - influxdb
+    volumes:
+      - ./streaming:/opt/spark-apps
+    working_dir: /opt/spark-apps
+    env_file:
+      - .env
+    environment:
+      INFLUX_URL: ${INFLUX_URL}
+      INFLUX_TOKEN: ${INFLUX_TOKEN}
+      INFLUX_ORG: ${INFLUX_ORG}
+      INFLUX_BUCKET: ${INFLUX_BUCKET}
+    command: ["/bin/bash", "-lc", "sleep infinity"]
+
+    
+volumes:
+  kafka-data:
+  flume-data:
+  flume2-data:
+  influxdb-data:
+  grafana-data:
+
+networks:
+  default:
+    name: skypulse_default
+  hdfs-net:
+    external: true
+    name: docker-hadoop-master_default
